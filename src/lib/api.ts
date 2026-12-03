@@ -78,10 +78,15 @@ export const api = {
 
   async login(email: string, _password: string): Promise<Session> {
     if (!isMockMode) {
-      return request<Session>('/api/v1/auth/login', {
+      const raw = await request<{ user: { userId: string; name: string; email: string }; workspace: { workspaceId: string; name: string; planKey: string }; token: string }>('/api/v1/df/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password: _password }),
       })
+      return {
+        user: { id: raw.user.userId, name: raw.user.name, email: raw.user.email },
+        workspace: { id: raw.workspace.workspaceId, name: raw.workspace.name, plan: raw.workspace.planKey },
+        token: raw.token,
+      }
     }
     await wait()
     const name = email.split('@')[0]?.replace(/[._-]/g, ' ') ?? 'Ana'
@@ -98,7 +103,15 @@ export const api = {
 
   async register(input: { name: string; email: string; password: string; workspaceName: string }): Promise<Session> {
     if (!isMockMode) {
-      return request<Session>('/api/v1/auth/register', { method: 'POST', body: JSON.stringify(input) })
+      const raw = await request<{ user: { userId: string; name: string; email: string }; workspace: { workspaceId: string; name: string; planKey: string }; token: string }>('/api/v1/df/auth/register', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      })
+      return {
+        user: { id: raw.user.userId, name: raw.user.name, email: raw.user.email },
+        workspace: { id: raw.workspace.workspaceId, name: raw.workspace.name, plan: raw.workspace.planKey },
+        token: raw.token,
+      }
     }
     await wait(350)
     return {
@@ -152,14 +165,28 @@ export const api = {
   },
 
   async listConversations(): Promise<Conversation[]> {
-    if (!isMockMode) return request<Conversation[]>('/api/v1/conversations')
+    if (!isMockMode) {
+      const items = await request<Array<Record<string, any>>>('/api/v1/df/conversations')
+      return items.map((item) => ({
+        id: String(item['conversationId']),
+        name: String(item['contact']?.name ?? 'Contato'),
+        username: String(item['contact']?.username ?? ''),
+        avatarColor: '#0e7c66',
+        preview: String(item['preview'] ?? ''),
+        updatedAt: String(item['lastMessageAt'] ?? new Date().toISOString()),
+        unread: Number(item['unread'] ?? 0),
+        tags: (item['tags'] as string[]) ?? [],
+        windowOpen: Boolean(item['windowOpen']),
+        messages: [],
+      }))
+    }
     await wait(240)
     return conversations
   },
 
   async sendMessage(conversationId: string, text: string): Promise<Conversation> {
     if (!isMockMode) {
-      return request<Conversation>(`/api/v1/conversations/${conversationId}/messages`, {
+      return request<Conversation>(`/api/v1/df/conversations/${conversationId}/messages`, {
         method: 'POST',
         body: JSON.stringify({ type: 'text', text }),
       })
@@ -181,7 +208,7 @@ export const api = {
 
   async markRead(conversationId: string): Promise<void> {
     if (!isMockMode) {
-      await request(`/api/v1/conversations/${conversationId}/read`, { method: 'POST' })
+      await request(`/api/v1/df/conversations/${conversationId}/read`, { method: 'POST' })
       return
     }
     const conversation = conversations.find((item) => item.id === conversationId)
@@ -189,14 +216,17 @@ export const api = {
   },
 
   async listContacts(): Promise<Contact[]> {
-    if (!isMockMode) return request<Contact[]>('/api/v1/contacts')
+    if (!isMockMode) {
+      const items = await request<Array<Contact & { contactId: string }>>('/api/v1/df/contacts')
+      return items.map((item) => ({ ...item, id: item.contactId }))
+    }
     await wait(260)
     return contacts
   },
 
   async updateContact(id: string, patch: Partial<Contact>): Promise<Contact> {
     if (!isMockMode) {
-      return request<Contact>(`/api/v1/contacts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
+      return request<Contact>(`/api/v1/df/contacts/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
     }
     await wait(180)
     const contact = contacts.find((item) => item.id === id)
@@ -206,7 +236,19 @@ export const api = {
   },
 
   async getAccount(): Promise<IgAccount> {
-    if (!isMockMode) return request<IgAccount>('/api/v1/instagram/accounts')
+    if (!isMockMode) {
+      const accounts = await request<Array<Record<string, any>>>('/api/v1/df/instagram/accounts')
+      const account = accounts[0]
+      if (!account) throw new Error('Nenhuma conta conectada.')
+      return {
+        igAccountId: String(account['igAccountId']),
+        username: String(account['username']),
+        name: String(account['name'] ?? account['username']),
+        followers: Number(account['followersCount'] ?? 0),
+        status: account['status'] === 'connected' ? 'connected' : 'needs_reauth',
+        lastEventAt: String(account['webhookLastEventAt'] ?? new Date().toISOString()),
+      }
+    }
     await wait(180)
     return mockAccount
   },
