@@ -43,6 +43,22 @@ function readToken() {
   }
 }
 
+function mapFlow(raw: Record<string, any>): Flow {
+  return {
+    id: String(raw['flowId'] ?? raw['id']),
+    name: String(raw['name'] ?? 'Sem nome'),
+    description: String(raw['description'] ?? ''),
+    status: (raw['status'] as Flow['status']) ?? 'draft',
+    trigger: String(raw['trigger'] ?? 'Sem gatilho'),
+    runs: Number(raw['runs'] ?? raw['stats']?.runs ?? 0),
+    messages: Number(raw['messages'] ?? raw['stats']?.messagesSent ?? 0),
+    clicks: Number(raw['clicks'] ?? raw['stats']?.clicks ?? 0),
+    updatedAt: String(raw['updatedAt'] ?? new Date().toISOString()),
+    version: Number(raw['version'] ?? 1),
+    graph: raw['graph'],
+  }
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = readToken()
   const response = await fetch(`${BASE_URL}${path}`, {
@@ -128,14 +144,31 @@ export const api = {
   },
 
   async listFlows(): Promise<Flow[]> {
-    if (!isMockMode) return request<Flow[]>('/api/v1/flows')
+    if (!isMockMode) {
+      const items = await request<Array<Record<string, any>>>('/api/v1/df/flows')
+      return items.map(mapFlow)
+    }
     await wait(260)
     return flows
   },
 
+  async getFlow(id: string): Promise<Flow> {
+    if (!isMockMode) {
+      const raw = await request<Record<string, any>>(`/api/v1/df/flows/${id}`)
+      return mapFlow(raw)
+    }
+    await wait(140)
+    const flow = flows.find((item) => item.id === id)
+    if (!flow) throw new Error('Fluxo não encontrado.')
+    return { ...flow }
+  },
+
   async setFlowStatus(id: string, status: Flow['status']): Promise<Flow> {
     if (!isMockMode) {
-      return request<Flow>(`/api/v1/flows/${id}/${status === 'active' ? 'resume' : 'pause'}`, { method: 'POST' })
+      const raw = await request<Record<string, any>>(`/api/v1/df/flows/${id}/${status === 'active' ? 'resume' : 'pause'}`, {
+        method: 'POST',
+      })
+      return mapFlow(raw)
     }
     await wait(180)
     const flow = flows.find((item) => item.id === id)
@@ -144,14 +177,18 @@ export const api = {
     return { ...flow }
   },
 
-  async createFlow(name: string): Promise<Flow> {
+  async createFlow(input: { name: string; templateKey?: string }): Promise<Flow> {
     if (!isMockMode) {
-      return request<Flow>('/api/v1/flows', { method: 'POST', body: JSON.stringify({ name }) })
+      const raw = await request<Record<string, any>>('/api/v1/df/flows', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      })
+      return mapFlow(raw)
     }
     await wait(300)
     const flow: Flow = {
       id: `flow_${flows.length + 1}`,
-      name,
+      name: input.name,
       description: 'Novo fluxo em rascunho.',
       status: 'draft',
       trigger: 'Defina um gatilho',
@@ -159,9 +196,52 @@ export const api = {
       messages: 0,
       clicks: 0,
       updatedAt: new Date().toISOString(),
+      version: 1,
     }
     flows.unshift(flow)
     return flow
+  },
+
+  async saveFlow(id: string, input: { name?: string; graph?: unknown; version?: number }): Promise<Flow> {
+    if (!isMockMode) {
+      const raw = await request<Record<string, any>>(`/api/v1/df/flows/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      })
+      return mapFlow(raw)
+    }
+    await wait(160)
+    const flow = flows.find((item) => item.id === id)
+    if (!flow) throw new Error('Fluxo não encontrado.')
+    Object.assign(flow, input, { updatedAt: new Date().toISOString() })
+    return { ...flow }
+  },
+
+  async publishFlow(id: string): Promise<{ flow: Flow; versionNumber: number; warnings: unknown[] }> {
+    if (!isMockMode) {
+      const raw = await request<Record<string, any>>(`/api/v1/df/flows/${id}/publish`, { method: 'POST' })
+      return {
+        flow: mapFlow(raw.flow ?? raw),
+        versionNumber: Number(raw.versionNumber ?? 1),
+        warnings: (raw.warnings as unknown[]) ?? [],
+      }
+    }
+    await wait(240)
+    const flow = flows.find((item) => item.id === id)
+    if (!flow) throw new Error('Fluxo não encontrado.')
+    flow.status = 'active'
+    return { flow: { ...flow }, versionNumber: 1, warnings: [] }
+  },
+
+  async testFlow(id: string, text?: string): Promise<{ messages: Array<Record<string, unknown>>; validation: unknown }> {
+    if (!isMockMode) {
+      return request<{ messages: Array<Record<string, unknown>>; validation: unknown }>(`/api/v1/df/flows/${id}/test`, {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      })
+    }
+    await wait(180)
+    return { messages: [], validation: { valid: true, errors: [], warnings: [] } }
   },
 
   async listConversations(): Promise<Conversation[]> {

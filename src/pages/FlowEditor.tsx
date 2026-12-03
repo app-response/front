@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import {
   Background,
@@ -32,7 +32,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { Badge, Button, Card, Input, Modal, Textarea } from '@/components/ui'
 import { cn } from '@/lib/utils'
@@ -44,9 +44,19 @@ type FlowNodeData = {
   subtitle: string
   kind: NodeKind
   text?: string
-  buttonTitle?: string
-  buttonUrl?: string
+  triggerType?: 'comment' | 'dm_keyword' | 'first_contact'
+  keywords?: string[]
+  match?: 'contains' | 'exact' | 'starts_with'
+  mediaScope?: 'any' | 'specific'
+  mode?: 'dm' | 'private_reply' | 'comment_reply'
+  buttons?: Array<{ title: string; url?: string }>
+  quickReplies?: Array<{ title: string; payload?: string }>
+  amount?: number
+  unit?: 'minutes' | 'hours' | 'days'
+  action?: string
   tag?: string
+  fieldKey?: string
+  fieldValue?: string
 }
 
 type FlowNode = Node<FlowNodeData>
@@ -94,6 +104,10 @@ const initialNodes: FlowNode[] = [
     position: { x: 40, y: 170 },
     data: {
       kind: 'trigger',
+      triggerType: 'comment',
+      keywords: ['link', 'eu quero'],
+      match: 'contains',
+      mediaScope: 'any',
       title: 'Comentário no Reels',
       subtitle: 'Palavras: link, eu quero',
     },
@@ -104,24 +118,24 @@ const initialNodes: FlowNode[] = [
     position: { x: 330, y: 170 },
     data: {
       kind: 'message',
+      mode: 'private_reply',
       title: 'Enviar DM',
       subtitle: 'Mensagem com botão e link',
       text: 'Oi {{first_name}}! Aqui está o link que você pediu 👇',
-      buttonTitle: 'Abrir link',
-      buttonUrl: 'https://exemplo.com/produto',
+      buttons: [{ title: 'Abrir link', url: 'https://exemplo.com/produto' }],
     },
   },
   {
     id: 'n_tag',
     type: 'flow',
     position: { x: 620, y: 80 },
-    data: { kind: 'action', title: 'Etiquetar contato', subtitle: 'Tag: lead', tag: 'lead' },
+    data: { kind: 'action', action: 'add_tag', title: 'Etiquetar contato', subtitle: 'Tag: lead', tag: 'lead' },
   },
   {
     id: 'n_delay',
     type: 'flow',
     position: { x: 620, y: 260 },
-    data: { kind: 'delay', title: 'Aguardar 1 dia', subtitle: 'Follow-up se não responder' },
+    data: { kind: 'delay', amount: 1, unit: 'days', title: 'Aguardar 1 dia', subtitle: 'Follow-up se não responder' },
   },
   {
     id: 'n_end',
@@ -176,15 +190,37 @@ function PhonePreview({ text, buttonTitle }: { text: string; buttonTitle?: strin
 export function FlowEditor() {
   const { flowId } = useParams()
   const navigate = useNavigate()
-  const { data: flows = [] } = useQuery({ queryKey: ['flows'], queryFn: api.listFlows })
-  const flow = flows.find((item) => item.id === flowId)
+  const queryClient = useQueryClient()
+  const { data: flow } = useQuery({
+    queryKey: ['flow', flowId],
+    queryFn: () => api.getFlow(String(flowId)),
+    enabled: Boolean(flowId),
+  })
 
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>(initialNodes)
   const [edges, setEdges, onEdgesChange] = useEdgesState(initialEdges)
   const [selectedId, setSelectedId] = useState<string | null>('n_message')
-  const [name, setName] = useState(flow?.name ?? 'Link do Reels')
+  const [name, setName] = useState('Link do Reels')
   const [status, setStatus] = useState<'draft' | 'active'>('draft')
+  const [flowVersion, setFlowVersion] = useState(1)
+  const [saving, setSaving] = useState(false)
   const [testOpen, setTestOpen] = useState(false)
+  const [testMessage, setTestMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!flow) return
+    setName(flow.name)
+    setStatus(flow.status === 'active' ? 'active' : 'draft')
+    setFlowVersion(flow.version ?? 1)
+    const graph = flow.graph as { nodes?: FlowNode[]; edges?: Edge[] } | undefined
+    if (graph?.nodes?.length) {
+      setNodes(graph.nodes)
+      setEdges(graph.edges ?? [])
+      const focus =
+        graph.nodes.find((node) => node.data?.kind === 'message')?.id ?? graph.nodes[0]?.id ?? null
+      setSelectedId(focus)
+    }
+  }, [flow, setNodes, setEdges])
 
   const selected = useMemo(() => nodes.find((node) => node.id === selectedId) ?? null, [nodes, selectedId])
   const messageNode = nodes.find((node) => node.data.kind === 'message')
@@ -233,14 +269,49 @@ export function FlowEditor() {
     return errors
   }
 
-  function publish() {
+  async function save() {
+    if (!flowId) return
+    setSaving(true)
+    try {
+      const updated = await api.saveFlow(flowId, { name, graph: { nodes, edges }, version: flowVersion })
+      setFlowVersion(updated.version ?? flowVersion + 1)
+      void queryClient.invalidateQueries({ queryKey: ['flows'] })
+      toast.success('Rascunho salvo.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Não foi possível salvar.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function publish() {
     const errors = validate()
     if (errors.length) {
       toast.error(errors[0])
       return
     }
-    setStatus('active')
-    toast.success('Automação publicada!')
+    if (!flowId) return
+    try {
+      const result = await api.publishFlow(flowId)
+      setStatus('active')
+      setFlowVersion(result.flow.version ?? flowVersion + 1)
+      void queryClient.invalidateQueries({ queryKey: ['flows'] })
+      toast.success(`Automação publicada! Versão ${result.versionNumber}.`)
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Não foi possível publicar.')
+    }
+  }
+
+  async function openTest() {
+    setTestOpen(true)
+    if (!flowId) return
+    try {
+      const result = await api.testFlow(flowId, String(messageNode?.data.text ?? '').slice(0, 80))
+      const first = result.messages[0]
+      setTestMessage(first ? String(first['text'] ?? '') : null)
+    } catch {
+      setTestMessage(null)
+    }
   }
 
   return (
@@ -259,11 +330,11 @@ export function FlowEditor() {
         <span className="ml-auto hidden items-center gap-1 text-[11px] text-ink-400 sm:flex">
           <Instagram size={13} /> @ana.creator
         </span>
-        <Button variant="secondary" size="sm" onClick={() => setTestOpen(true)}>
+        <Button variant="secondary" size="sm" onClick={openTest}>
           <Send size={14} /> Testar
         </Button>
-        <Button variant="secondary" size="sm" onClick={() => toast.success('Rascunho salvo.')}>
-          Salvar
+        <Button variant="secondary" size="sm" onClick={save} disabled={saving}>
+          {saving ? 'Salvando…' : 'Salvar'}
         </Button>
         <Button size="sm" onClick={publish}>
           <Rocket size={14} /> Publicar
@@ -346,6 +417,70 @@ export function FlowEditor() {
                 />
               </div>
 
+              {selected.data.kind === 'trigger' ? (
+                <>
+                  <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="trigger-type">
+                      Quando disparar
+                    </label>
+                    <select
+                      id="trigger-type"
+                      className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                      value={selected.data.triggerType ?? 'comment'}
+                      onChange={(event) =>
+                        updateSelected({ triggerType: event.target.value as FlowNodeData['triggerType'] })
+                      }
+                    >
+                      <option value="comment">Comentário em publicação</option>
+                      <option value="dm_keyword">Palavra-chave na DM</option>
+                      <option value="first_contact">Primeiro contato</option>
+                    </select>
+                  </div>
+
+                  {selected.data.triggerType !== 'first_contact' ? (
+                    <div>
+                      <label className="text-xs font-medium text-ink-600" htmlFor="trigger-keywords">
+                        Palavras-chave
+                      </label>
+                      <Input
+                        id="trigger-keywords"
+                        className="mt-1 h-9 text-xs"
+                        value={(selected.data.keywords ?? []).join(', ')}
+                        onChange={(event) =>
+                          updateSelected({
+                            keywords: event.target.value
+                              .split(',')
+                              .map((word) => word.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="link, eu quero"
+                      />
+                      <p className="mt-1 text-[10px] text-ink-400">Separe por vírgula. Ignora acentos e maiúsculas.</p>
+                    </div>
+                  ) : null}
+
+                  {selected.data.triggerType === 'comment' ? (
+                    <div>
+                      <label className="text-xs font-medium text-ink-600" htmlFor="trigger-scope">
+                        Publicação
+                      </label>
+                      <select
+                        id="trigger-scope"
+                        className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                        value={selected.data.mediaScope ?? 'any'}
+                        onChange={(event) => updateSelected({ mediaScope: event.target.value as 'any' | 'specific' })}
+                      >
+                        <option value="any">Qualquer post ou Reels</option>
+                        <option value="specific" disabled>
+                          Post específico (em breve)
+                        </option>
+                      </select>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+
               {selected.data.kind === 'message' ? (
                 <>
                   <div>
@@ -362,14 +497,33 @@ export function FlowEditor() {
                     <p className="mt-1 text-[10px] text-ink-400">{textBytes(selected.data.text ?? '')} / 1000 bytes</p>
                   </div>
                   <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="node-mode">
+                      Forma de envio
+                    </label>
+                    <select
+                      id="node-mode"
+                      className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                      value={selected.data.mode ?? 'dm'}
+                      onChange={(event) => updateSelected({ mode: event.target.value as FlowNodeData['mode'] })}
+                    >
+                      <option value="dm">Mensagem direta (DM)</option>
+                      <option value="private_reply">Private reply (resposta a comentário)</option>
+                      <option value="comment_reply">Resposta pública no comentário</option>
+                    </select>
+                  </div>
+                  <div>
                     <label className="text-xs font-medium text-ink-600" htmlFor="node-button">
                       Texto do botão
                     </label>
                     <Input
                       id="node-button"
                       className="mt-1 h-9 text-xs"
-                      value={selected.data.buttonTitle ?? ''}
-                      onChange={(event) => updateSelected({ buttonTitle: event.target.value })}
+                      value={selected.data.buttons?.[0]?.title ?? ''}
+                      onChange={(event) =>
+                        updateSelected({
+                          buttons: [{ title: event.target.value, url: selected.data.buttons?.[0]?.url ?? '' }],
+                        })
+                      }
                       placeholder="Ex.: Abrir link"
                     />
                   </div>
@@ -380,14 +534,20 @@ export function FlowEditor() {
                     <Input
                       id="node-url"
                       className="mt-1 h-9 text-xs"
-                      value={selected.data.buttonUrl ?? ''}
-                      onChange={(event) => updateSelected({ buttonUrl: event.target.value })}
+                      value={selected.data.buttons?.[0]?.url ?? ''}
+                      onChange={(event) =>
+                        updateSelected({
+                          buttons: [
+                            { title: selected.data.buttons?.[0]?.title ?? 'Abrir link', url: event.target.value },
+                          ],
+                        })
+                      }
                       placeholder="https://"
                     />
                   </div>
                   <div className="rounded-lg bg-canvas p-3">
                     <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-ink-400">Prévia</p>
-                    <PhonePreview text={selected.data.text ?? ''} buttonTitle={selected.data.buttonTitle} />
+                    <PhonePreview text={selected.data.text ?? ''} buttonTitle={selected.data.buttons?.[0]?.title} />
                   </div>
                 </>
               ) : null}
@@ -398,34 +558,93 @@ export function FlowEditor() {
                     <label className="text-xs font-medium text-ink-600" htmlFor="delay-amount">
                       Tempo
                     </label>
-                    <Input id="delay-amount" className="mt-1 h-9 text-xs" defaultValue="1" />
+                    <Input
+                      id="delay-amount"
+                      className="mt-1 h-9 text-xs"
+                      type="number"
+                      min={1}
+                      value={selected.data.amount ?? 1}
+                      onChange={(event) => updateSelected({ amount: Number(event.target.value) })}
+                    />
                   </div>
                   <div>
                     <label className="text-xs font-medium text-ink-600" htmlFor="delay-unit">
                       Unidade
                     </label>
-                    <select id="delay-unit" className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs">
-                      <option>minutos</option>
-                      <option>horas</option>
-                      <option>dias</option>
+                    <select
+                      id="delay-unit"
+                      className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                      value={selected.data.unit ?? 'minutes'}
+                      onChange={(event) => updateSelected({ unit: event.target.value as FlowNodeData['unit'] })}
+                    >
+                      <option value="minutes">minutos</option>
+                      <option value="hours">horas</option>
+                      <option value="days">dias</option>
                     </select>
                   </div>
                 </div>
               ) : null}
 
               {selected.data.kind === 'action' ? (
-                <div>
-                  <label className="text-xs font-medium text-ink-600" htmlFor="node-tag">
-                    Etiqueta
-                  </label>
-                  <Input
-                    id="node-tag"
-                    className="mt-1 h-9 text-xs"
-                    value={selected.data.tag ?? ''}
-                    onChange={(event) => updateSelected({ tag: event.target.value })}
-                    placeholder="lead"
-                  />
-                </div>
+                <>
+                  <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="node-action">
+                      Ação
+                    </label>
+                    <select
+                      id="node-action"
+                      className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                      value={selected.data.action ?? 'add_tag'}
+                      onChange={(event) => updateSelected({ action: event.target.value })}
+                    >
+                      <option value="add_tag">Adicionar etiqueta</option>
+                      <option value="remove_tag">Remover etiqueta</option>
+                      <option value="set_field">Salvar campo</option>
+                      <option value="pause_automation">Pausar automação</option>
+                    </select>
+                  </div>
+                  {selected.data.action === 'set_field' ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-xs font-medium text-ink-600" htmlFor="field-key">
+                          Campo
+                        </label>
+                        <Input
+                          id="field-key"
+                          className="mt-1 h-9 text-xs"
+                          value={selected.data.fieldKey ?? ''}
+                          onChange={(event) => updateSelected({ fieldKey: event.target.value })}
+                          placeholder="email"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-xs font-medium text-ink-600" htmlFor="field-value">
+                          Valor
+                        </label>
+                        <Input
+                          id="field-value"
+                          className="mt-1 h-9 text-xs"
+                          value={selected.data.fieldValue ?? ''}
+                          onChange={(event) => updateSelected({ fieldValue: event.target.value })}
+                          placeholder="{{last_message}}"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="text-xs font-medium text-ink-600" htmlFor="node-tag">
+                        Etiqueta
+                      </label>
+                      <Input
+                        id="node-tag"
+                        className="mt-1 h-9 text-xs"
+                        value={selected.data.tag ?? ''}
+                        onChange={(event) => updateSelected({ tag: event.target.value })}
+                        placeholder="lead"
+                      />
+                    </div>
+                  )}
+                </>
               ) : null}
 
               <div className="rounded-lg border border-ink-300/70 p-2.5 text-[11px] leading-relaxed text-ink-500">
@@ -460,7 +679,7 @@ export function FlowEditor() {
         description="Simulação sem enviar mensagens reais."
         width="max-w-md"
       >
-        <PhonePreview text={messageNode?.data.text ?? ''} buttonTitle={messageNode?.data.buttonTitle} />
+        <PhonePreview text={testMessage ?? messageNode?.data.text ?? ''} buttonTitle={messageNode?.data.buttons?.[0]?.title} />
         <Card className="mt-4 border-dashed p-3 text-xs text-ink-500">
           No ambiente real, o DirectFlow envia a mensagem para a sua conta de teste e mostra o resultado do webhook.
         </Card>

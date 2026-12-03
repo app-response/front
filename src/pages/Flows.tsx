@@ -50,6 +50,7 @@ export function Flows() {
   const [status, setStatus] = useState<'all' | FlowStatus>('all')
   const [modal, setModal] = useState(false)
   const [newName, setNewName] = useState('')
+  const [templateKey, setTemplateKey] = useState('comment_to_dm')
 
   const { data = [], isLoading } = useQuery({ queryKey: ['flows'], queryFn: api.listFlows })
 
@@ -65,7 +66,8 @@ export function Flows() {
   })
 
   const create = useMutation({
-    mutationFn: (name: string) => api.createFlow(name),
+    mutationFn: (input: { name: string; templateKey: string }) =>
+      api.createFlow({ name: input.name, templateKey: input.templateKey }),
     onSuccess: (flow) => {
       queryClient.setQueryData<Flow[]>(['flows'], (current = []) => [flow, ...current])
       setModal(false)
@@ -217,7 +219,12 @@ export function Flows() {
             </Button>
             <Button
               disabled={newName.trim().length < 2 || create.isPending}
-              onClick={() => create.mutate(newName.trim() || 'Nova automação')}
+              onClick={() =>
+                create.mutate({
+                  name: newName.trim() || 'Nova automação',
+                  templateKey,
+                })
+              }
             >
               {create.isPending ? 'Criando…' : 'Criar fluxo'}
             </Button>
@@ -228,7 +235,10 @@ export function Flows() {
           {templates.map((template) => (
             <button
               key={template.id}
-              onClick={() => setNewName(template.title)}
+              onClick={() => {
+                setNewName(template.title)
+                setTemplateKey(template.id)
+              }}
               className={cn(
                 'flex w-full items-start gap-3 rounded-xl border p-4 text-left transition-colors',
                 newName === template.title ? 'border-brand-600 bg-brand-50/60' : 'border-ink-300/70 hover:border-brand-300',

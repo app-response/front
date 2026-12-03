@@ -10,6 +10,8 @@ export interface Flow {
   messages: number
   clicks: number
   updatedAt: string
+  version?: number
+  graph?: unknown
 }
 
 export interface Message {
