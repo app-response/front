@@ -51,12 +51,16 @@ type FlowNodeData = {
   mode?: 'dm' | 'private_reply' | 'comment_reply'
   buttons?: Array<{ title: string; url?: string }>
   quickReplies?: Array<{ title: string; payload?: string }>
+  imageUrl?: string
   amount?: number
   unit?: 'minutes' | 'hours' | 'days'
   action?: string
   tag?: string
   fieldKey?: string
   fieldValue?: string
+  field?: string
+  operator?: string
+  value?: string
 }
 
 type FlowNode = Node<FlowNodeData>
@@ -161,7 +165,7 @@ const palette: { kind: NodeKind; label: string; icon: typeof Zap }[] = [
   { kind: 'end', label: 'Fim', icon: Check },
 ]
 
-function PhonePreview({ text, buttonTitle }: { text: string; buttonTitle?: string }) {
+function PhonePreview({ text, buttonTitle, imageUrl }: { text: string; buttonTitle?: string; imageUrl?: string }) {
   return (
     <div className="mx-auto w-[260px] rounded-[26px] border-[6px] border-ink-900 bg-white p-2 shadow-float">
       <div className="mx-auto mb-1 h-1 w-12 rounded-full bg-ink-900/20" />
@@ -174,7 +178,8 @@ function PhonePreview({ text, buttonTitle }: { text: string; buttonTitle?: strin
       </div>
       <div className="space-y-2 py-4">
         <div className="max-w-[90%] whitespace-pre-wrap rounded-2xl rounded-bl-sm bg-ink-300/30 px-3 py-2 text-[11px] leading-relaxed">
-          {text || 'Sua mensagem aparecerá aqui.'}
+          {imageUrl ? <img src={imageUrl} alt="" className="mb-1.5 h-24 w-full rounded-lg object-cover" /> : null}
+          {text || (imageUrl ? '' : 'Sua mensagem aparecerá aqui.')}
         </div>
         {buttonTitle ? (
           <button className="w-full rounded-lg border border-ink-300 py-1.5 text-[11px] font-medium text-brand-700">
@@ -247,6 +252,10 @@ export function FlowEditor() {
         kind,
         title: kind === 'message' ? 'Nova mensagem' : kind === 'delay' ? 'Aguardar' : kind === 'condition' ? 'Condição' : kind === 'action' ? 'Ação' : 'Fim',
         subtitle: kind === 'message' ? 'Configure o conteúdo' : kind === 'delay' ? 'Defina o tempo' : style.text,
+        ...(kind === 'message' ? { mode: 'dm', text: '', buttons: [] } : {}),
+        ...(kind === 'delay' ? { amount: 1, unit: 'minutes' } : {}),
+        ...(kind === 'condition' ? { field: 'contact.tags', operator: 'exists' } : {}),
+        ...(kind === 'action' ? { action: 'add_tag', tag: 'lead' } : {}),
       },
     }
     setNodes((current) => [...current, newNode])
@@ -497,6 +506,18 @@ export function FlowEditor() {
                     <p className="mt-1 text-[10px] text-ink-400">{textBytes(selected.data.text ?? '')} / 1000 bytes</p>
                   </div>
                   <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="node-image">
+                      URL da imagem (opcional)
+                    </label>
+                    <Input
+                      id="node-image"
+                      className="mt-1 h-9 text-xs"
+                      value={selected.data.imageUrl ?? ''}
+                      onChange={(event) => updateSelected({ imageUrl: event.target.value })}
+                      placeholder="https://cdn.exemplo.com/imagem.jpg"
+                    />
+                  </div>
+                  <div>
                     <label className="text-xs font-medium text-ink-600" htmlFor="node-mode">
                       Forma de envio
                     </label>
@@ -547,7 +568,11 @@ export function FlowEditor() {
                   </div>
                   <div className="rounded-lg bg-canvas p-3">
                     <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide text-ink-400">Prévia</p>
-                    <PhonePreview text={selected.data.text ?? ''} buttonTitle={selected.data.buttons?.[0]?.title} />
+                    <PhonePreview
+                      text={selected.data.text ?? ''}
+                      buttonTitle={selected.data.buttons?.[0]?.title}
+                      imageUrl={selected.data.imageUrl}
+                    />
                   </div>
                 </>
               ) : null}
@@ -583,6 +608,61 @@ export function FlowEditor() {
                     </select>
                   </div>
                 </div>
+              ) : null}
+
+              {selected.data.kind === 'condition' ? (
+                <>
+                  <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="condition-field">
+                      Campo
+                    </label>
+                    <select
+                      id="condition-field"
+                      className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                      value={selected.data.field ?? 'contact.tags'}
+                      onChange={(event) => updateSelected({ field: event.target.value })}
+                    >
+                      <option value="contact.tags">Etiquetas do contato</option>
+                      <option value="contact.fields.email">E-mail</option>
+                      <option value="contact.fields.phone">Telefone</option>
+                      <option value="contact.source">Origem</option>
+                      <option value="message.text">Texto da mensagem</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="condition-operator">
+                      Operador
+                    </label>
+                    <select
+                      id="condition-operator"
+                      className="mt-1 h-9 w-full rounded-lg border border-ink-300 px-2 text-xs"
+                      value={selected.data.operator ?? 'exists'}
+                      onChange={(event) => updateSelected({ operator: event.target.value })}
+                    >
+                      <option value="exists">existe</option>
+                      <option value="not_exists">não existe</option>
+                      <option value="eq">é igual a</option>
+                      <option value="neq">é diferente de</option>
+                      <option value="contains">contém</option>
+                      <option value="not_contains">não contém</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-ink-600" htmlFor="condition-value">
+                      Valor
+                    </label>
+                    <Input
+                      id="condition-value"
+                      className="mt-1 h-9 text-xs"
+                      value={selected.data.value ?? ''}
+                      onChange={(event) => updateSelected({ value: event.target.value })}
+                      placeholder="lead"
+                    />
+                    <p className="mt-1 text-[10px] text-ink-400">
+                      A primeira conexão de saída é o caminho verdadeiro; a segunda, o falso.
+                    </p>
+                  </div>
+                </>
               ) : null}
 
               {selected.data.kind === 'action' ? (

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
   Building2,
@@ -7,11 +8,13 @@ import {
   Plug,
   ShieldCheck,
   Tags,
+  Trash2,
   UserRound,
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/stores/auth'
+import { api } from '@/lib/api'
 import { Badge, Button, Card, Field, Input, PageHeader, Progress, Select, Switch } from '@/components/ui'
 import { cn } from '@/lib/utils'
 
@@ -41,6 +44,28 @@ export function Settings() {
   const workspace = useAuth((state) => state.workspace)
   const [quietHours, setQuietHours] = useState(true)
   const [autoAssign, setAutoAssign] = useState(false)
+  const [newTag, setNewTag] = useState('')
+  const queryClient = useQueryClient()
+  const { data: tags = [] } = useQuery({ queryKey: ['tags'], queryFn: api.listTags })
+
+  const createTag = useMutation({
+    mutationFn: (name: string) => api.createTag(name),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tags'] })
+      setNewTag('')
+      toast.success('Etiqueta criada.')
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
+
+  const deleteTag = useMutation({
+    mutationFn: (tagId: string) => api.deleteTag(tagId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['tags'] })
+      toast.success('Etiqueta removida.')
+    },
+    onError: (error: Error) => toast.error(error.message),
+  })
 
   const activeTab = tabs.find((tab) => tab.path === location.pathname) ?? tabs[0]
 
@@ -227,17 +252,41 @@ export function Settings() {
       {activeTab.path === '/settings/tags' ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <Panel title="Etiquetas" description="Organize contatos e conversas.">
-            {['lead', 'cliente', 'vip', 'reels', 'dúvida'].map((tag) => (
-              <div key={tag} className="flex items-center justify-between rounded-lg border border-ink-300/70 px-3 py-2">
+            {tags.map((tag) => (
+              <div key={tag.tagId} className="flex items-center justify-between rounded-lg border border-ink-300/70 px-3 py-2">
                 <span className="flex items-center gap-2 text-sm">
-                  <span className="h-2.5 w-2.5 rounded-full bg-brand-500" /> {tag}
+                  <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: tag.color }} /> {tag.name}
                 </span>
-                <span className="text-xs text-ink-400">128 contatos</span>
+                <span className="flex items-center gap-2">
+                  <span className="text-xs text-ink-400">{tag.count} contatos</span>
+                  <button
+                    className="rounded p-1 text-ink-400 hover:bg-red-50 hover:text-red-600"
+                    onClick={() => deleteTag.mutate(tag.tagId)}
+                    aria-label={`Excluir ${tag.name}`}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </span>
               </div>
             ))}
-            <Button variant="secondary" onClick={() => toast.info('Criação de tags chega com o módulo de contatos.')}>
-              Nova etiqueta
-            </Button>
+            <div className="flex gap-2">
+              <Input
+                value={newTag}
+                onChange={(event) => setNewTag(event.target.value)}
+                placeholder="Nova etiqueta"
+                className="h-9 text-xs"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && newTag.trim()) createTag.mutate(newTag.trim())
+                }}
+              />
+              <Button
+                size="sm"
+                disabled={!newTag.trim() || createTag.isPending}
+                onClick={() => createTag.mutate(newTag.trim())}
+              >
+                Adicionar
+              </Button>
+            </div>
           </Panel>
           <Panel title="Campos personalizados" description="Dados extras coletados nas conversas.">
             {[

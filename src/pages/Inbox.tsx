@@ -15,7 +15,6 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import type { Conversation } from '@/lib/mock'
 import { Avatar, Badge, Button, EmptyState, Input } from '@/components/ui'
 import { cn } from '@/lib/utils'
 import { timeAgo } from '@/lib/format'
@@ -35,6 +34,14 @@ export function Inbox() {
 
   const active = data.find((conversation) => conversation.id === conversationId) ?? data[0] ?? null
 
+  const { data: remoteMessages } = useQuery({
+    queryKey: ['messages', active?.id],
+    queryFn: () => api.getMessages(String(active?.id)),
+    enabled: Boolean(active?.id),
+    refetchInterval: 5_000,
+  })
+  const messages = remoteMessages ?? active?.messages ?? []
+
   useEffect(() => {
     if (!conversationId && data[0]) navigate(`/inbox/${data[0].id}`, { replace: true })
   }, [conversationId, data, navigate])
@@ -43,14 +50,13 @@ export function Inbox() {
     if (!active) return
     void api.markRead(active.id)
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [active?.id, active?.messages.length, active])
+  }, [active?.id, messages.length, active])
 
   const send = useMutation({
     mutationFn: ({ id, text }: { id: string; text: string }) => api.sendMessage(id, text),
-    onSuccess: (updated) => {
-      queryClient.setQueryData<Conversation[]>(['conversations'], (current = []) =>
-        current.map((conversation) => (conversation.id === updated.id ? updated : conversation)),
-      )
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['messages', active?.id] })
+      void queryClient.invalidateQueries({ queryKey: ['conversations'] })
       setDraft('')
       toast.success('Mensagem enviada.')
     },
@@ -193,7 +199,7 @@ export function Inbox() {
 
               <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-canvas p-4 scrollbar-thin">
                 <div className="mx-auto w-fit rounded-full bg-white px-3 py-1 text-[10px] text-ink-400 shadow-sm">Hoje</div>
-                {active.messages.map((message) => (
+                {messages.map((message) => (
                   <div
                     key={message.id}
                     className={cn('flex', message.author === 'contact' ? 'justify-start' : 'justify-end')}

@@ -9,6 +9,8 @@ import {
   type DashboardData,
   type Flow,
   type IgAccount,
+  type Message,
+  mockTags,
 } from './mock'
 
 const BASE_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '')
@@ -26,6 +28,13 @@ export interface SessionWorkspace {
   plan: string
 }
 
+export interface Tag {
+  tagId: string
+  name: string
+  color: string
+  count: number
+}
+
 export interface Session {
   user: SessionUser
   workspace: SessionWorkspace
@@ -40,6 +49,19 @@ function readToken() {
     return parsed.state?.token ?? null
   } catch {
     return null
+  }
+}
+
+function mapMessage(raw: Record<string, any>): Message {
+  const direction = String(raw['direction'] ?? 'inbound')
+  const source = String(raw['source'] ?? 'contact')
+  const author: Message['author'] =
+    direction === 'inbound' ? 'contact' : source === 'automation' || source === 'ai' ? 'bot' : 'agent'
+  return {
+    id: String(raw['messageId'] ?? raw['id'] ?? crypto.randomUUID()),
+    author,
+    text: String(raw['text'] ?? ''),
+    at: String(raw['sentAt'] ?? new Date().toISOString()),
   }
 }
 
@@ -88,6 +110,12 @@ let conversations = mockConversations.map((conversation) => ({
   messages: [...conversation.messages],
 }))
 const contacts = [...mockContacts]
+const tags: Tag[] = mockTags.map((name, index) => ({
+  tagId: `tag_${index + 1}`,
+  name,
+  color: '#0e7c66',
+  count: contacts.filter((contact) => contact.tags.includes(name)).length,
+}))
 
 export const api = {
   isMockMode,
@@ -138,7 +166,7 @@ export const api = {
   },
 
   async dashboard(): Promise<DashboardData> {
-    if (!isMockMode) return request<DashboardData>('/api/v1/analytics/overview')
+    if (!isMockMode) return request<DashboardData>('/api/v1/df/analytics/overview')
     await wait(280)
     return mockDashboard
   },
@@ -264,26 +292,38 @@ export const api = {
     return conversations
   },
 
-  async sendMessage(conversationId: string, text: string): Promise<Conversation> {
+  async getMessages(conversationId: string): Promise<Message[]> {
     if (!isMockMode) {
-      return request<Conversation>(`/api/v1/df/conversations/${conversationId}/messages`, {
+      const items = await request<Array<Record<string, any>>>(`/api/v1/df/conversations/${conversationId}/messages`)
+      return items.map(mapMessage)
+    }
+    await wait(120)
+    const conversation = conversations.find((item) => item.id === conversationId)
+    return conversation ? [...conversation.messages] : []
+  },
+
+  async sendMessage(conversationId: string, text: string): Promise<Message> {
+    if (!isMockMode) {
+      const raw = await request<Record<string, any>>(`/api/v1/df/conversations/${conversationId}/messages`, {
         method: 'POST',
         body: JSON.stringify({ type: 'text', text }),
       })
+      return mapMessage(raw)
     }
     await wait(200)
     const conversation = conversations.find((item) => item.id === conversationId)
     if (!conversation) throw new Error('Conversa não encontrada.')
-    conversation.messages.push({
+    const message: Message = {
       id: `m_${Date.now()}`,
       author: 'agent',
       text,
       at: new Date().toISOString(),
-    })
+    }
+    conversation.messages.push(message)
     conversation.preview = text
     conversation.updatedAt = new Date().toISOString()
     conversation.unread = 0
-    return { ...conversation, messages: [...conversation.messages] }
+    return message
   },
 
   async markRead(conversationId: string): Promise<void> {
@@ -293,6 +333,33 @@ export const api = {
     }
     const conversation = conversations.find((item) => item.id === conversationId)
     if (conversation) conversation.unread = 0
+  },
+
+  async listTags(): Promise<Tag[]> {
+    if (!isMockMode) return request<Tag[]>('/api/v1/df/tags')
+    await wait(140)
+    return tags.map((tag) => ({ ...tag, count: contacts.filter((contact) => contact.tags.includes(tag.name)).length }))
+  },
+
+  async createTag(name: string): Promise<Tag> {
+    if (!isMockMode) {
+      return request<Tag>('/api/v1/df/tags', { method: 'POST', body: JSON.stringify({ name }) })
+    }
+    await wait(160)
+    if (tags.some((tag) => tag.name.toLowerCase() === name.toLowerCase())) throw new Error('Etiqueta já existe.')
+    const tag: Tag = { tagId: `tag_${Date.now()}`, name, color: '#0e7c66', count: 0 }
+    tags.push(tag)
+    return tag
+  },
+
+  async deleteTag(tagId: string): Promise<void> {
+    if (!isMockMode) {
+      await request(`/api/v1/df/tags/${tagId}`, { method: 'DELETE' })
+      return
+    }
+    await wait(120)
+    const index = tags.findIndex((tag) => tag.tagId === tagId)
+    if (index >= 0) tags.splice(index, 1)
   },
 
   async listContacts(): Promise<Contact[]> {
